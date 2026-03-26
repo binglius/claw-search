@@ -2,10 +2,10 @@
 
 **Self-hosted private web search for OpenClaw**
 
-[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)]()
-[![Tools](https://img.shields.io/badge/tools-6-brightgreen.svg)]()
+[![Tools](https://img.shields.io/badge/tools-7-brightgreen.svg)]()
 
 A complete OpenClaw plugin that provides web search using your own SearXNG instance. Zero tracking, zero API costs, 100% private.
 
@@ -107,7 +107,9 @@ The plugin works out-of-the-box with default settings. To customize, edit your O
           "maxResults": 10,
           "language": "en",
           "safesearch": 0,
-          "timeout": 15
+          "timeout": 15,
+          "retries": 3,
+          "cacheTtl": 300
         }
       }
     }
@@ -124,6 +126,8 @@ The plugin works out-of-the-box with default settings. To customize, edit your O
 | `language` | string | `en` | ISO 639-1 language code (en, zh, de, etc.) |
 | `safesearch` | number | `0` | Safe search: 0=off, 1=moderate, 2=strict |
 | `timeout` | number | `15` | Request timeout in seconds (5-60) |
+| `retries` | number | `3` | Number of retry attempts on failure |
+| `cacheTtl` | number | `300` | Cache TTL in seconds (0 to disable) |
 
 ## Usage
 
@@ -140,7 +144,7 @@ OpenClaw will automatically use the appropriate search tool!
 
 ## Tools Provided
 
-The plugin registers **6 search tools**:
+The plugin registers **7 search tools**:
 
 ### 1. `search` 🔍
 General web search across multiple engines.
@@ -195,13 +199,18 @@ Get direct answers to factual questions.
 **Example queries:**
 - "What is quantum computing?"
 
-### 3. `search_images`
-Image search with URLs and metadata.
+### 7. `search_health` 🏥
+Check the health status of your SearXNG instance.
 
-**Example queries:**
-- "Find sunset images"
-- "Show me cat pictures"
-- "Search for OpenClaw logo"
+**When to use:**
+- Search is not working
+- Debugging connection issues
+- Checking cache status
+
+**Returns:**
+- SearXNG URL and status
+- Last check timestamp
+- Cache statistics
 
 
 ## 🏗️ Architecture

@@ -2,7 +2,7 @@
  * claw-search - Self-hosted private web search for OpenClaw
  * Using SearXNG for privacy-focused search results
  * 
- * @version 1.2.0
+ * @version 1.3.0
  * @license MIT
  */
 
@@ -14,6 +14,8 @@ interface PluginConfig {
   language?: string;
   safesearch?: number;
   timeout?: number;
+  retries?: number;
+  cacheTtl?: number;
 }
 
 interface SearchToolConfig {
@@ -31,8 +33,47 @@ interface SearchParams {
   formatResult: (result: any, idx: number) => string;
 }
 
+interface CacheEntry {
+  data: any;
+  timestamp: number;
+}
+
+// Simple in-memory cache
+const searchCache = new Map<string, CacheEntry>();
+
+// Health status tracker
+let healthStatus = {
+  lastCheck: 0,
+  isHealthy: true,
+  lastError: ''
+};
+
 export default function (api: OpenClawPluginApi) {
   const pluginConfig: PluginConfig = api.config.plugins?.entries?.['claw-search']?.config || {};
+
+  /**
+   * Sleep utility for retry delays
+   */
+  function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Log helper with consistent format
+   */
+  function log(level: 'info' | 'warn' | 'error', message: string, data?: any) {
+    const timestamp = new Date().toISOString();
+    const prefix = `[claw-search ${timestamp}]`;
+    const logMsg = data ? `${prefix} ${message}` : `${prefix} ${message}`;
+    
+    if (level === 'error') {
+      console.error(logMsg, data || '');
+    } else if (level === 'warn') {
+      console.warn(logMsg, data || '');
+    } else {
+      console.log(logMsg, data || '');
+    }
+  }
 
   /**
    * Validate and sanitize search query
@@ -49,6 +90,88 @@ export default function (api: OpenClawPluginApi) {
       throw new Error('Search query too long (max 500 characters)');
     }
     return trimmed;
+  }
+
+  /**
+   * Get cached result if valid
+   */
+  function getCached(key: string): any | null {
+    const cacheTtl = (pluginConfig.cacheTtl || 300) * 1000; // Default 5 minutes
+    const entry = searchCache.get(key);
+    
+    if (entry && (Date.now() - entry.timestamp) < cacheTtl) {
+      log('info', `Cache hit for query`);
+      return entry.data;
+    }
+    
+    return null;
+  }
+
+  /**
+   * Store result in cache
+   */
+  function setCache(key: string, data: any): void {
+    // Limit cache size to prevent memory issues
+    if (searchCache.size > 100) {
+      // Remove oldest entries
+      const keys = Array.from(searchCache.keys()).slice(0, 20);
+      keys.forEach(k => searchCache.delete(k));
+    }
+    
+    searchCache.set(key, {
+      data,
+      timestamp: Date.now()
+    });
+  }
+
+  /**
+   * Generate cache key
+   */
+  function getCacheKey(query: string, category: string, maxResults: number): string {
+    return `${category}:${query}:${maxResults}`;
+  }
+
+  /**
+   * Check SearXNG health status
+   */
+  async function checkHealth(): Promise<boolean> {
+    const now = Date.now();
+    
+    // Only check every 30 seconds
+    if (now - healthStatus.lastCheck < 30000) {
+      return healthStatus.isHealthy;
+    }
+    
+    const baseUrl = pluginConfig.baseUrl || 'http://localhost:8888';
+    
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      
+      const response = await fetch(`${baseUrl}/search?q=test&format=json`, {
+        method: 'HEAD',
+        signal: controller.signal
+      });
+      
+      clearTimeout(timeoutId);
+      
+      healthStatus = {
+        lastCheck: now,
+        isHealthy: response.ok,
+        lastError: ''
+      };
+      
+      return response.ok;
+    } catch (err: any) {
+      healthStatus = {
+        lastCheck: now,
+        isHealthy: false,
+        lastError: err.message
+      };
+      
+      log('warn', 'Health check failed', err.message);
+      return false;
+    }
   }
 
   /**
@@ -120,7 +243,7 @@ export default function (api: OpenClawPluginApi) {
         text += formatResult(result, idx);
       } catch (err) {
         // Skip malformed results
-        console.error(`Failed to format result ${idx}:`, err);
+        log('warn', `Failed to format result ${idx}`, err);
       }
     });
 
@@ -130,6 +253,35 @@ export default function (api: OpenClawPluginApi) {
     }
 
     return text;
+  }
+
+  /**
+   * Perform fetch with retry logic
+   */
+  async function fetchWithRetry(url: string, options: RequestInit, retries: number): Promise<Response> {
+    let lastError: Error | null = null;
+    
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        const response = await fetch(url, options);
+        
+        if (!response.ok && response.status >= 500 && attempt < retries) {
+          throw new Error(`Server error: ${response.status}`);
+        }
+        
+        return response;
+      } catch (err: any) {
+        lastError = err;
+        
+        if (attempt < retries) {
+          const delay = Math.min(1000 * Math.pow(2, attempt - 1), 5000);
+          log('warn', `Attempt ${attempt}/${retries} failed, retrying in ${delay}ms`, err.message);
+          await sleep(delay);
+        }
+      }
+    }
+    
+    throw lastError || new Error('All retry attempts failed');
   }
 
   /**
@@ -151,6 +303,18 @@ export default function (api: OpenClawPluginApi) {
       const language = pluginConfig.language || 'en';
       const safesearch = pluginConfig.safesearch ?? 0;
       const timeout = (pluginConfig.timeout || 15) * 1000;
+      const retries = pluginConfig.retries || 3;
+
+      // Check cache first
+      const cacheKey = getCacheKey(validatedQuery, category, maxResults);
+      const cached = getCached(cacheKey);
+      
+      if (cached) {
+        const text = formatResults(cached.results, validatedQuery, formatResult, cached);
+        return {
+          content: [{ type: 'text', text }]
+        };
+      }
 
       // Build search URL
       const searchUrl = buildSearchUrl({
@@ -161,19 +325,21 @@ export default function (api: OpenClawPluginApi) {
         safesearch
       });
 
-      // Perform search with timeout
+      log('info', `Searching for: "${validatedQuery}" (category: ${category})`);
+
+      // Perform search with timeout and retry
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeout);
 
       try {
-        const response = await fetch(searchUrl, {
+        const response = await fetchWithRetry(searchUrl, {
           method: 'GET',
           headers: {
             'Accept': 'application/json',
-            'User-Agent': 'OpenClaw/claw-search/1.2.0'
+            'User-Agent': 'OpenClaw/claw-search/1.3.0'
           },
           signal: controller.signal
-        });
+        }, retries);
 
         clearTimeout(timeoutId);
 
@@ -188,7 +354,15 @@ export default function (api: OpenClawPluginApi) {
         }
 
         const results = (data.results || []).slice(0, maxResults);
+        
+        // Cache the results
+        setCache(cacheKey, { results, suggestions: data.suggestions, answers: data.answers });
+        
         const text = formatResults(results, validatedQuery, formatResult, data);
+
+        // Update health status on success
+        healthStatus.isHealthy = true;
+        healthStatus.lastError = '';
 
         return {
           content: [{ type: 'text', text }]
@@ -203,13 +377,23 @@ export default function (api: OpenClawPluginApi) {
       let errorMsg = 'Search failed: ';
       
       if (err.name === 'AbortError') {
-        errorMsg += `Request timeout after ${pluginConfig.timeout || 15} seconds`;
-      } else if (err.message.includes('fetch')) {
-        errorMsg += `Cannot connect to SearXNG at ${pluginConfig.baseUrl || 'http://localhost:8888'}. `;
-        errorMsg += 'Make sure SearXNG is running.';
+        errorMsg += `Request timeout after ${pluginConfig.timeout || 15} seconds. `;
+        errorMsg += 'Try increasing the timeout in plugin config.';
+      } else if (err.message.includes('fetch') || err.message.includes('ECONNREFUSED')) {
+        errorMsg += `Cannot connect to SearXNG at ${pluginConfig.baseUrl || 'http://localhost:8888'}.\n\n`;
+        errorMsg += 'Troubleshooting:\n';
+        errorMsg += '1. Check if SearXNG is running: docker ps | grep searxng\n';
+        errorMsg += '2. Start SearXNG: docker start searxng\n';
+        errorMsg += '3. Check the baseUrl in plugin config\n';
+        errorMsg += '4. Run: curl http://localhost:8888/search?q=test&format=json';
+      } else if (err.message.includes('Invalid response')) {
+        errorMsg += 'SearXNG returned invalid data. ';
+        errorMsg += 'Make sure JSON API is enabled in SearXNG settings.';
       } else {
         errorMsg += err.message;
       }
+
+      log('error', 'Search failed', err.message);
 
       return {
         content: [{ type: 'text', text: errorMsg }],
@@ -408,4 +592,50 @@ export default function (api: OpenClawPluginApi) {
   searchTools.forEach(config => {
     api.registerTool(createSearchTool(config));
   });
+
+  /**
+   * Register health check tool
+   */
+  api.registerTool({
+    name: 'search_health',
+    description: 'Check the health status of the SearXNG search instance. Use this to diagnose search issues.',
+    parameters: {
+      type: 'object',
+      properties: {},
+      required: []
+    },
+    async execute() {
+      const baseUrl = pluginConfig.baseUrl || 'http://localhost:8888';
+      
+      try {
+        const isHealthy = await checkHealth();
+        
+        let text = `🔍 **SearXNG Health Check**\n\n`;
+        text += `URL: ${baseUrl}\n`;
+        text += `Status: ${isHealthy ? '✅ Healthy' : '❌ Unhealthy'}\n`;
+        text += `Last Check: ${new Date(healthStatus.lastCheck).toLocaleString()}\n`;
+        
+        if (healthStatus.lastError) {
+          text += `Last Error: ${healthStatus.lastError}\n`;
+        }
+        
+        text += `\n**Cache Stats:**\n`;
+        text += `- Cached queries: ${searchCache.size}\n`;
+        
+        return {
+          content: [{ type: 'text', text }]
+        };
+      } catch (err: any) {
+        return {
+          content: [{ 
+            type: 'text', 
+            text: `❌ Health check failed: ${err.message}` 
+          }],
+          isError: true
+        };
+      }
+    }
+  });
+
+  log('info', 'claw-search v1.3.0 loaded with 7 tools');
 }

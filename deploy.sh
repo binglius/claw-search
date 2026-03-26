@@ -5,15 +5,27 @@
 
 set -e
 
-echo "🚀 claw-search Deployment Script"
-echo "================================="
+echo "🚀 claw-search Deployment Script v1.3.0"
+echo "========================================"
 echo ""
 
 # Colors
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+RED='\033[0;31m'
 BLUE='\033[0;34m'
 NC='\033[0m'
+
+# Error handler
+error_exit() {
+    echo -e "${RED}❌ Error: $1${NC}"
+    exit 1
+}
+
+# Check if Docker is installed
+if ! command -v docker &> /dev/null; then
+    error_exit "Docker is not installed. Please install Docker first."
+fi
 
 # Check if SearXNG is already running
 if sudo docker ps | grep -q searxng; then
@@ -38,17 +50,22 @@ else
     
     # Enable JSON API (critical step!)
     echo "   Enabling JSON API..."
-    sudo docker exec searxng sed -i '/^  formats:$/a\    - json' /etc/searxng/settings.yml
+    sudo docker exec searxng sed -i '/^  formats:$/a\    - json' /etc/searxng/settings.yml || {
+        echo -e "${YELLOW}⚠️  Could not enable JSON API automatically. You may need to do this manually.${NC}"
+    }
     
     # Enable Chinese search engines for better Chinese content
     echo "   Enabling Chinese search engines (baidu, sogou, bing, chinaso news, bilibili, iqiyi)..."
-    sudo docker exec searxng sed -i '/^  - name: baidu$/,/^    disabled:/ s/disabled: true/disabled: false/' /etc/searxng/settings.yml
-    sudo docker exec searxng sed -i '/^  - name: sogou$/,/^    disabled:/ s/disabled: true/disabled: false/' /etc/searxng/settings.yml
-    sudo docker exec searxng sed -i '/^  - name: bing$/,/^    disabled:/ s/disabled: true/disabled: false/' /etc/searxng/settings.yml
-    sudo docker exec searxng sed -i '/^  - name: chinaso news$/,/^    disabled:/ s/disabled: true/disabled: false/' /etc/searxng/settings.yml
-    sudo docker exec searxng sed -i '/^  - name: chinaso news$/,/^    inactive:/ s/inactive: true/inactive: false/' /etc/searxng/settings.yml
-    sudo docker exec searxng sed -i '/^  - name: bilibili$/,/^    disabled:/ s/disabled: true/disabled: false/' /etc/searxng/settings.yml
-    sudo docker exec searxng sed -i '/^  - name: iqiyi$/,/^    disabled:/ s/disabled: true/disabled: false/' /etc/searxng/settings.yml
+    
+    # Use more robust sed patterns
+    for engine in baidu sogou bing; do
+        sudo docker exec searxng sed -i "/- name: ${engine}$/,/disabled:/ s/disabled: true/disabled: false/" /etc/searxng/settings.yml 2>/dev/null || true
+    done
+    
+    for engine in "chinaso news" bilibili iqiyi; do
+        sudo docker exec searxng sed -i "/- name: ${engine}$/,/disabled:/ s/disabled: true/disabled: false/" /etc/searxng/settings.yml 2>/dev/null || true
+        sudo docker exec searxng sed -i "/- name: ${engine}$/,/inactive:/ s/inactive: true/inactive: false/" /etc/searxng/settings.yml 2>/dev/null || true
+    done
     
     echo "   Restarting SearXNG..."
     sudo docker restart searxng

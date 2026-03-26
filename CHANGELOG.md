@@ -2,6 +2,43 @@
 
 All notable changes to claw-search will be documented in this file.
 
+## [1.3.0] - 2026-03-26
+
+### 🚀 Robustness & Reliability Update
+
+#### Added
+- **Retry mechanism:**
+  - Automatic retry on network failures (default: 3 attempts)
+  - Exponential backoff with 5s max delay
+  - Configurable via `retries` config option
+- **Request caching:**
+  - In-memory cache for repeated queries
+  - Configurable TTL (default: 5 minutes, 0 to disable)
+  - Automatic cache size management (max 100 entries)
+- **Health check tool (`search_health`):**
+  - Check SearXNG instance status
+  - View cache statistics
+  - Diagnose connection issues
+- **Detailed logging:**
+  - Timestamped logs for debugging
+  - Cache hit/miss logging
+  - Error logging with context
+
+#### Changed
+- Improved error messages with troubleshooting steps
+- Better connection failure guidance
+- Fixed repository URL in package.json (binglius → hicodo)
+- Removed duplicate content in README.md
+
+#### Fixed
+- README.md duplicate `search_images` section removed
+- Project structure section now shows correct file name (index.ts)
+
+#### Technical Details
+- Total tools: 6 → 7 (+1 health check)
+- New config options: `retries`, `cacheTtl`
+- Improved network resilience with retry logic
+
 ## [1.2.0] - 2026-02-15
 
 ### 🎉 Major Update - Chinese Content Support
